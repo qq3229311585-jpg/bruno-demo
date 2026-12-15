@@ -12,7 +12,10 @@ import SwiftUI
     private(set) var births: [Date] = []      // 最近出现的字各是什么时候出来的
     private var carry = 0.0
     private var lastPart: Bool { at >= parts.count - 1 }
-    var active: Bool { !done || !lastPart || shown < text.count }
+    private var isCard: Bool { parts.indices.contains(at) && parts[at].kind == "card" }
+    private var goal: Int { isCard ? cardBlocks(String(text)).count : text.count }   // 卡片按零件数算，不按字数
+    private var lastStep = Date.distantPast
+    var active: Bool { !done || !lastPart || shown < goal }
     var tail: Bool { births.last.map { Date().timeIntervalSince($0) < 0.5 } ?? false }
 
     func update(_ p: [Part], done: Bool) {
@@ -29,7 +32,12 @@ import SwiftUI
             try? await Task.sleep(for: .milliseconds(16))
             let now = Date(); carry += Self.speed * min(now.timeIntervalSince(last), 1); last = now
             let n = Int(carry); carry -= Double(n)
-            if shown < text.count, ["table", "rule"].contains(parts[at].kind ?? "") { births = [now]; shown = text.count }   // 表格整张出来
+            if isCard {   // 卡片：零件一个一个出，和出字差不多的节奏
+                if shown < goal { if now.timeIntervalSince(lastStep) > 0.28 { shown += 1; lastStep = now; births = [now] } }
+                else if !lastPart, now.timeIntervalSince(lastStep) > 0.34 { at += 1; text = Array(parts[at].text); shown = 0; births = [] }
+                carry = 0
+            }
+            else if shown < text.count, ["table", "rule"].contains(parts[at].kind ?? "") { births = [now]; shown = text.count }   // 表格整张出来
             else if shown < text.count {
                 let a = min(n, text.count - shown)
                 if a > 0 { births = Array((births + Array(repeating: now, count: a)).suffix(24)); shown += a }

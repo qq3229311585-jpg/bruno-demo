@@ -34,7 +34,7 @@ struct Talk: Codable { var says: [Say], memo: Memo }
 
 private let rules = """
 你是 API 调试工具 Bruno Demo 里的助手，用户多半是正在学后端的初学者，用的是 Mac，给命令时用 macOS 终端的写法（比如查端口用 lsof -i :8080），不要给 Windows 命令。
-说话规则：用中文，短，先说结论；口语化，不用表情。界面能显示 Markdown：重点可以加粗；步骤多时用列表；对比几样东西时用表格；回答长、分几部分时才用 ### 小标题。一两句话能说清的就别加格式；没有把握就直说，不编造。
+说话规则：用中文，先说结论，口语化，不用表情；没有把握就直说，不编造。界面能显示 Markdown，重点可以加粗，真有好几步或要对比时才用列表、表格。
 你看得到用户屏幕上的几乎所有东西：整个项目的文件夹和请求、打开的标签、环境变量、当前请求的全部内容、返回内容、响应头和耗时。“***”是隐藏掉的敏感内容，不要追问也不要写进改动里。你不能替用户发请求，也看不到他的后端代码。
 用户每句话前面的方括号是他说话的时间，你回答时不要写时间标记。你们的全部聊天都有完整记录，提到以前聊过的事而眼前没有时，用 search_chats 去查，查不到就直说，不要凭印象编。
 change 只能改当前请求；要改别的请求，就告诉用户先点开哪一个。
@@ -43,8 +43,65 @@ change 只能改当前请求；要改别的请求，就告诉用户先点开哪�
 {"params": {"page": "1", "不要的参数": null}, "headers": {"X-Test": "1"}, "method": "POST", "path": "/emps", "body": {"name": "张三"}}
 ```
 params、headers 里值为 null 表示去掉。body 写完整的新内容。一次回答最多一个 change。用户只是提问时不要给 change。
+小卡片：解释一次返回、列步骤、列字段、比较数字时，可以在回答最前面给一个 card 代码块（JSON {"blocks":[零件...]}），一次最多一张，最多 5 个零件。卡片里只放数据，解释写在卡片外。零件：
+{"caption":"小标题","tone":"ok|warn|bad|info","right":"GET /emps"} 第一个零件，说明这是什么卡；有清单时可加 "count":true
+{"status":401} 说一次返回时紧跟 caption，写真实状态码，连不上写 0，程序会自动显示是谁的问题。这种卡只用 caption、status、divider、stats 四个
+{"big":"1.28","note":"秒","tone":"warn"} 要突出的数字
+{"title":"慢在后端","tone":"warn"} 结论，8 个字以内
+{"stats":[["耗时","13","ms"],["大小","303","B"]]} 2 到 4 项
+{"divider":true}
+{"check":["登录拿 token","填进请求头"]} 用户要做的步骤，每项 10 个字以内
+{"table":{"head":["字段","类型","是否必填"],"rows":[["name","字符串","必填"]]}}
+{"bars":[["等待后端",1.12,"1.12 s","warn"]]} 标签、数值、显示文字、可选颜色
+{"actions":[{"label":"打开请求头","do":"tab:请求头"},{"label":"发送","do":"send","primary":true}]} 最多两个，do 只能是 tab:参数、tab:请求体、tab:请求头、tab:认证、send
+一两句话能说清、讲概念、写代码、闲聊都不用卡片。数字只写真实数据。
 写测试时给一个 js 代码块，用 Bruno 的写法：test("名称", () => { expect(res.status).to.equal(200); })，响应内容在 res.body。
 """
+
+/// 第二个 AI 的规矩：只改措辞和篇幅
+private let editorRules = """
+你是编辑。把一段 API 调试助手的回答精简一遍、整理成统一的格式，给后端初学者看：意思不变，能缩的句子缩短，能合并的合并，重复和可有可无的话删掉。只改措辞和排版，不改事实、数字、字段名、命令和代码。
+格式：
+1. 第一段只有一句话，就是结论。
+2. 后面每段最多两句话，段落之间空一行。
+3. 用户要做的事有三步以上时用编号列表；并列的几点用短横列表；每项一行，不超过 20 个字。
+4. 字段名、参数、路径、值、命令都用反引号包起来，比如 `gender=1`。
+5. 不用标题、表格、表情；加粗最多一处，只给最关键的几个字。
+6. 不说“我看不到你的后端代码”“我没法替你发请求”这类交代自己能力的话，除非这正是回答的关键。
+7. 结尾不反问，除非需要用户补充信息才能继续。
+8. 用户的问题里说了“详细”时可以多写。
+9. 不复述【块N】里已有的内容，不讲助手是怎么做的。
+【块N】是卡片、修改或代码，必须原样保留，单独占一行，不许增删或改动。
+只输出改写后的回答，不要加任何说明。
+"""
+
+/// 正文字数：不算卡片和代码块、格式符号和空白
+func proseCount(_ s: String) -> Int {
+    var t = s.replacingOccurrences(of: "【块\\d+】", with: "", options: .regularExpression)
+    t = t.replacingOccurrences(of: "(?m)^\\s*([-*+]|\\d+[.)])\\s+", with: "", options: .regularExpression)
+    return t.filter { !$0.isWhitespace && !"`*#>".contains($0) }.count
+}
+
+/// 把回答里的代码块（卡片、修改、代码）换成【块1】这样的记号，交给第二个 AI 时不让它动
+func holdBlocks(_ raw: String) -> (String, [String], Int) {
+    var text = "", kept: [String] = [], lead = 0, words = false
+    for (i, piece) in raw.components(separatedBy: "```").enumerated() {
+        if i % 2 == 0 { text += piece; if !piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { words = true } }
+        else { kept.append("```" + piece + "```"); text += "【块\(kept.count)】"; if !words { lead += 1 } }
+    }
+    return (text, kept, lead)
+}
+/// 把记号换回原来的代码块。没说完时末尾半截记号先不放；说完时漏掉的块补在后面
+func putBlocks(_ out: String, _ kept: [String], done: Bool, lead: Int = 0) -> String {
+    // 原话最前面的 lead 个块（通常是卡片）由程序固定放在最前面，不让第二个 AI 挪位置
+    var s = out, used = Set<Int>(0..<min(lead, kept.count)).union(kept.indices.filter { kept[$0].hasPrefix("```card") })   // 卡片不管原来在哪，都放最前面
+    for k in used { s = s.replacingOccurrences(of: "【块\(k + 1)】", with: "") }
+    s = used.sorted().map { kept[$0] + "\n" }.joined() + s
+    for (k, b) in kept.enumerated() where s.contains("【块\(k + 1)】") { s = s.replacingOccurrences(of: "【块\(k + 1)】", with: "\n" + b + "\n"); used.insert(k) }
+    if !done, let r = s.range(of: "【", options: .backwards), !s[r.lowerBound...].contains("】") { s = String(s[..<r.lowerBound]) }
+    if done { for (k, b) in kept.enumerated() where !used.contains(k) { s += "\n" + b + "\n" } }
+    return s
+}
 
 /// 把 AI 的原话按顺序拆成文字和代码，再挑出要改的地方。还没说完时也能拆
 func split(_ raw: String, _ r: Req, done: Bool) -> ([Part], [Change]) {
@@ -53,13 +110,15 @@ func split(_ raw: String, _ r: Req, done: Bool) -> ([Part], [Change]) {
         var t = t.trimmingCharacters(in: .whitespacesAndNewlines)
         while t.hasSuffix("`"), !done { t.removeLast() }
         guard !t.isEmpty else { return }
-        if let l = out.last, !l.code { out[out.count - 1].text += "\n" + t } else { out.append(Part(text: t)) }   // 中间的改动被拿走后，前后两段接起来
+        if let l = out.last, !l.code, l.kind == nil { out[out.count - 1].text += "\n" + t } else { out.append(Part(text: t)) }   // 中间的改动被拿走后，前后两段接起来
     }
-    for (i, part) in raw.components(separatedBy: "```").enumerated() {
+    let pieces = raw.components(separatedBy: "```")
+    for (i, part) in pieces.enumerated() {
         if i % 2 == 0 { say(part); continue }
         let nl = part.firstIndex(of: "\n"), lang = part[..<(nl ?? part.endIndex)].trimmingCharacters(in: .whitespaces)
         guard let nl else { if done { say(part) }; continue }
         let body = String(part[part.index(after: nl)...]).trimmingCharacters(in: .newlines)
+        if lang == "card" { if !body.isEmpty { out.append(Part(text: body, kind: "card")) }; continue }   // 没写完也先放出来，已写完的零件一个个出
         if lang != "change" { if !body.isEmpty { out.append(Part(code: true, lang: lang, text: body)) }; continue }
         guard done else { continue }
         guard case .o(let kv)? = JSONReader.parse(Data(body.utf8)) else { odd = true; continue }
@@ -86,7 +145,7 @@ func split(_ raw: String, _ r: Req, done: Bool) -> ([Part], [Change]) {
     }
     if odd { say("有一处修改无法自动应用，请手动修改。") }
     let n = out.count
-    return (out.enumerated().flatMap { i, p in p.code ? [p] : blocks(p.text, done: done || i < n - 1) }, changes)
+    return (out.enumerated().flatMap { i, p in p.code || p.kind != nil ? [p] : blocks(p.text, done: done || i < n - 1) }, changes)
 }
 
 extension Model {
@@ -127,10 +186,7 @@ extension Model {
                         switch piece {
                         case .calls(let c, let t): next = (c, t)
                         case .text(let t):
-                            said += t; say.raw += t
-                            guard Date().timeIntervalSince(last) > 0.04 else { continue }   // 攒一下再刷新，免得太频繁
-                            last = .now; say.parts = split(say.raw, r, done: false).0
-                            if say.parts?.isEmpty == false { put(say) }
+                            said += t; say.raw += t   // 第一个 AI 写的先不显示，等第二个 AI 整理完措辞再出字
                         }
                     }
                     guard let (calls, thought) = next else { break rounds }
@@ -145,7 +201,32 @@ extension Model {
                     if Task.isCancelled { return }
                 }
                 if Task.isCancelled { return }
-                let (ps, cs) = split(say.raw, req(id) ?? r, done: true); say.parts = ps; say.changes = cs
+                // 第二个 AI：只改措辞和篇幅，卡片、修改、代码原样保留
+                let draft = say.raw, (text, kept, lead) = holdBlocks(draft)
+                if !text.replacingOccurrences(of: "【块\\d+】", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    aiDoing = "整理措辞"; say.raw = ""   // 整理完再一起出：卡片和文字一起，不让卡片先出来半截
+                    do {
+                        // 程序替它数字数：超了就告诉它超了多少，让它再删，最多改三轮，留最短的那版
+                        let long = ask.contains("详细")
+                        var talk: [[String: Any]] = [["role": "system", "content": editorRules], ["role": "user", "content": "用户的问题：\(ask)\n\n原回答：\n\(text)"]]
+                        var best = ""
+                        for round in 0..<2 {
+                            var out = ""
+                            for try await piece in streamAI(talk, key) {
+                                if Task.isCancelled { return }
+                                if case .text(let t) = piece { out += t }
+                            }
+                            let n = proseCount(out)
+                            if best.isEmpty || n < proseCount(best) { best = out }
+                            if long || n <= Self.words || round == 1 { break }
+                            aiDoing = "精简措辞"
+                            talk += [["role": "assistant", "content": out], ["role": "user", "content": "还是有点长，再精简一遍：能缩的句子缩短，能删的删，意思不变，格式规矩不变，【块N】原样保留。只输出改写后的回答。"]]
+                        }
+                        say.raw = putBlocks(best, kept, done: true, lead: lead)
+                    } catch { if Task.isCancelled || error is CancellationError { return }; say.raw = draft }   // 整理失败就用原话
+                    if say.raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { say.raw = draft }
+                }
+                let (all, cs) = split(say.raw, req(id) ?? r, done: true), ps = cardGate(all, id, final: true); say.parts = ps; say.changes = cs
                 if ps.isEmpty, cs.isEmpty { say.add("未收到回复内容。"); say.retry = "重试" }
                 put(say, done: true)
             } catch {
@@ -161,6 +242,7 @@ extension Model {
 
     // MARK: 压缩较早的对话
 
+    static let words = 200   // 正文超过这么多字，就让第二个 AI 再精简一遍（程序数，不告诉 AI 数字）
     static let keep = 5   // 自动压缩时，最近几轮原样保留；手动 /compact 只留最后一轮
     static var limit: Int { let n = UserDefaults.standard.integer(forKey: "ailimit"); return n > 0 ? n : 16_000 }            // 还没压缩的对话超过这么多字就压缩
     /// 还没被摘要包含的对话
