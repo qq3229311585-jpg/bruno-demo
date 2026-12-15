@@ -427,8 +427,13 @@ private struct TalkView: View {
         guard let t = says[i].time else { return false }
         return says[..<i].last { $0.mine && $0.time != nil }?.time.map { t.timeIntervalSince($0) > 600 } ?? true
     }
+    /// 粘贴进来的整段日志可能有几十万字，每次点开都重新排版会卡几秒：界面上只放开头，完整的话还是照常发给 AI
+    private func folded(_ t: String) -> String {
+        guard t.utf8.count > 3000 else { return t }
+        return String(t.prefix(800)) + "\n……共 \(t.count.formatted()) 字，界面上只显示开头"
+    }
     private func mine(_ s: Say) -> some View {
-        Text(s.text).textSelection(.enabled).padding(.horizontal, 13).padding(.vertical, 8).background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous)).frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 40)
+        Text(folded(s.text)).textSelection(.enabled).padding(.horizontal, 13).padding(.vertical, 8).background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous)).frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 40)
     }
 }
 /// 带惯性地追目标，速度连续，不会过头
