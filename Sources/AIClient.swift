@@ -67,34 +67,53 @@ func streamAI(_ messages: [[String: Any]], _ key: String, tools: [[String: Any]]
     if !tools.isEmpty { body["tools"] = tools }
     let data = try? JSONSerialization.data(withJSONObject: body)
     return AsyncThrowingStream { c in
-        let t = Task {
-            do {
-                var r = try AIConfig.request("/chat/completions", key); r.httpMethod = "POST"; r.httpBody = data
-                let (bytes, resp) = try await URLSession.shared.bytes(for: r)
-                if let p = aiProblem((resp as? HTTPURLResponse)?.statusCode ?? 0) { throw p }
-                var calls: [Int: ToolCall] = [:], thought = ""
-                for try await line in bytes.lines where line.hasPrefix("data:") {
-                    let d = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                    if d == "[DONE]" { break }
-                    guard let o = try? JSONSerialization.jsonObject(with: Data(d.utf8)) as? [String: Any] else { continue }
-                    if o["error"] != nil { throw Oops(title: "AI 响应中断", hint: "请重试。") }
-                    guard let delta = (o["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any] else { continue }
-                    if let s = delta["reasoning_content"] as? String { thought += s }
-                    if let s = delta["content"] as? String, !s.isEmpty { c.yield(.text(s)) }
-                    for x in delta["tool_calls"] as? [[String: Any]] ?? [] {
-                        let i = x["index"] as? Int ?? 0, f = x["function"] as? [String: Any]
-                        if let v = x["id"] as? String, !v.isEmpty { calls[i, default: ToolCall()].id = v }
-                        if let v = f?["name"] as? String, !v.isEmpty { calls[i, default: ToolCall()].name = v }
-                        if let v = f?["arguments"] as? String { calls[i, default: ToolCall()].args += v }
-                    }
+        /// 一次请求；收到第一行数据就记下，之后出事就不重发了（免得内容重复）
+        @Sendable func once(_ session: URLSession, _ got: Flag) async throws {
+            var r = try AIConfig.request("/chat/completions", key); r.httpMethod = "POST"; r.httpBody = data
+            let (bytes, resp) = try await session.bytes(for: r)
+            if let p = aiProblem((resp as? HTTPURLResponse)?.statusCode ?? 0) { throw p }
+            var calls: [Int: ToolCall] = [:], thought = ""
+            for try await line in bytes.lines {
+                got.on = true
+                guard line.hasPrefix("data:") else { continue }
+                let d = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if d == "[DONE]" { break }
+                guard let o = try? JSONSerialization.jsonObject(with: Data(d.utf8)) as? [String: Any] else { continue }
+                if o["error"] != nil { throw Oops(title: "AI 响应中断", hint: "请重试。") }
+                guard let delta = (o["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any] else { continue }
+                if let s = delta["reasoning_content"] as? String { thought += s }
+                if let s = delta["content"] as? String, !s.isEmpty { c.yield(.text(s)) }
+                for x in delta["tool_calls"] as? [[String: Any]] ?? [] {
+                    let i = x["index"] as? Int ?? 0, f = x["function"] as? [String: Any]
+                    if let v = x["id"] as? String, !v.isEmpty { calls[i, default: ToolCall()].id = v }
+                    if let v = f?["name"] as? String, !v.isEmpty { calls[i, default: ToolCall()].name = v }
+                    if let v = f?["arguments"] as? String { calls[i, default: ToolCall()].args += v }
                 }
-                if !calls.isEmpty { c.yield(.calls(calls.sorted { $0.key < $1.key }.map(\.value), thought: thought)) }
-                c.finish()
-            } catch { c.finish(throwing: error) }
+            }
+            if !calls.isEmpty { c.yield(.calls(calls.sorted { $0.key < $1.key }.map(\.value), thought: thought)) }
+        }
+        let t = Task {
+            // 连上后 25 秒一个字都没回，多半是线路卡住或连接已经坏了：换一条新连接重发，最多试 3 次
+            for attempt in 0..<3 {
+                let session = URLSession(configuration: .ephemeral), got = Flag()
+                let job = Task { try await once(session, got) }
+                let dog = Task { try await Task.sleep(for: .seconds(25)); if !got.on { job.cancel() } }
+                do {
+                    try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
+                    dog.cancel(); session.finishTasksAndInvalidate(); c.finish(); return
+                } catch {
+                    dog.cancel(); session.invalidateAndCancel()
+                    if Task.isCancelled { c.finish(throwing: error); return }
+                    let stalled = !got.on && (error is CancellationError || (error as? URLError)?.code == .cancelled || (error as? URLError)?.code == .timedOut)
+                    guard stalled else { c.finish(throwing: error); return }
+                    if attempt == 2 { c.finish(throwing: URLError(.timedOut)); return }
+                }
+            }
         }
         c.onTermination = { _ in t.cancel() }
     }
 }
+final class Flag: @unchecked Sendable { var on = false }
 
 // MARK: 发给 AI 之前打码
 
