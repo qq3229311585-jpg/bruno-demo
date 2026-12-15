@@ -103,6 +103,13 @@ func split(_ raw: String, _ r: Req, done: Bool) -> ([Part], [Change]) {
     return (out.enumerated().flatMap { i, p in p.code || p.kind != nil ? [p] : blocks(p.text, done: done || i < n - 1) }, changes)
 }
 
+/// 太长就留开头和结尾，中间换成一行说明；AI 看得懂发生了什么，对话也接得上
+func squeeze(_ t: String, _ cap: Int) -> String {
+    guard t.utf8.count > cap, t.count > cap else { return t }
+    let head = cap * 6 / 10, tail = cap - head
+    return String(t.prefix(head)) + "\n……（中间省略 \((t.count - cap).formatted()) 字）……\n" + String(t.suffix(tail))
+}
+
 extension Model {
     func askAI(_ text: String) {
         guard let id = active, thinking == nil else { return }
@@ -122,7 +129,9 @@ extension Model {
         guard let r = req(id) else { return }
         let memo = memos[id]?.text ?? ""
         var msgs: [[String: Any]] = [["role": "system", "content": rules + "\n\n现在是 \(stamp(.now))。\n\n" + screen(r, id) + (memo.isEmpty ? "" : "\n\n【更早的对话摘要】\n" + memo)]]
-        msgs += fresh(id).map { ["role": $0.mine ? "user" : "assistant", "content": ($0.mine ? $0.time.map { "[\(stamp($0))] " } ?? "" : "") + $0.raw + ($0.before != nil ? "\n（用户已采用这个改动）" : "")] }
+        let said = fresh(id), newest = said.lastIndex { $0.mine }
+        // 很长的话（粘贴的日志之类）发给 AI 时留头留尾：最新这句留得多，要正经分析；更早的少留，AI 记得有这回事就够了
+        msgs += said.enumerated().map { i, x in ["role": x.mine ? "user" : "assistant", "content": (x.mine ? x.time.map { "[\(stamp($0))] " } ?? "" : "") + squeeze(x.raw, i == newest ? 30_000 : x.mine ? 3_000 : 6_000) + (x.before != nil ? "\n（用户已采用这个改动）" : "")] }
         // 篇幅要求贴在最新一句问话后面，模型对最近的话最听；只发给 AI，界面和记录里看不到
         if let k = msgs.lastIndex(where: { $0["role"] as? String == "user" }), let c = msgs[k]["content"] as? String {
             msgs[k]["content"] = c + "\n\n（回答要求：正文 150 字以内，先说结论；不复述卡片和修改里已有的内容，不讲你是怎么做的；拿不准的地方合成一句；没让你写测试就不写测试代码。我说“详细”时不受这个限制。）"
@@ -198,7 +207,7 @@ extension Model {
         let old = now[..<asks[asks.count - keep]], tip = manual ? note(id, "正在压缩") : nil
         guard let end = old.last?.id else { return }
         let before = memos[id]?.text ?? ""
-        let text = (before.isEmpty ? "" : "之前的摘要：\n\(before)\n\n") + "新的对话：\n" + old.map { ($0.mine ? "\($0.time.map { "[\(stamp($0))] " } ?? "")用户：" : "助手：") + $0.raw + ($0.before != nil ? "（用户已采用这个改动）" : "") }.joined(separator: "\n\n")
+        let text = (before.isEmpty ? "" : "之前的摘要：\n\(before)\n\n") + "新的对话：\n" + old.map { ($0.mine ? "\($0.time.map { "[\(stamp($0))] " } ?? "")用户：" : "助手：") + squeeze($0.raw, 3_000) + ($0.before != nil ? "（用户已采用这个改动）" : "") }.joined(separator: "\n\n")
         compressing = id
         Task {
             defer { compressing = nil }
