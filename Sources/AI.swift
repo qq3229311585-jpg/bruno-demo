@@ -103,6 +103,33 @@ func split(_ raw: String, _ r: Req, done: Bool) -> ([Part], [Change]) {
     return (out.enumerated().flatMap { i, p in p.code || p.kind != nil ? [p] : blocks(p.text, done: done || i < n - 1) }, changes)
 }
 
+/// 日志之类的长文：超过 5 万字就把重复的段落合成一条（比如同一个报错堆栈刷了上百次），再把特别长的一行（依赖路径）砍短。
+/// 只用在发给 AI 的那一份上，聊天框和本地记录里的原文不动
+func slim(_ t: String) -> String {
+    guard t.utf8.count > 50_000 else { return t }
+    // 一段 = 一行不缩进的开头 + 后面缩进的续行（堆栈里的 at ... 和 ... N more）
+    var blocks: [[Substring]] = []
+    for line in t.split(separator: "\n", omittingEmptySubsequences: false) {
+        if let c = line.first, c == " " || c == "\t", !blocks.isEmpty { blocks[blocks.count - 1].append(line) } else { blocks.append([line]) }
+    }
+    // 数字不算（时间、毫秒数、端口每次都不一样），其余一样就当是同一段
+    func key(_ b: [Substring]) -> String { String(b.joined(separator: "\n").map { $0.isNumber ? "#" : $0 }) }
+    var count: [String: Int] = [:]
+    for b in blocks { let k = key(b); if k.count >= 12 { count[k, default: 0] += 1 } }
+    var seen = Set<String>(), out: [String] = []
+    for b in blocks {
+        let k = key(b)
+        if k.count >= 12 {
+            if !seen.insert(k).inserted { continue }
+            out.append(contentsOf: b.map(clip))
+            if let n = count[k], n > 1 { out.append("（上面这段一共出现了 \(n) 次，重复的已合并）") }
+        } else { out.append(contentsOf: b.map(clip)) }
+    }
+    let r = out.joined(separator: "\n")
+    return "（这段是整段粘贴的日志，已自动合并重复的段落：原来 \(t.count.formatted()) 字，现在 \(r.count.formatted()) 字）\n" + r
+}
+private func clip(_ l: Substring) -> String { l.count > 1500 ? String(l.prefix(400)) + "……（这一行共 \(l.count.formatted()) 字，中间省略）" : String(l) }
+
 /// 太长就留开头和结尾，中间换成一行说明；AI 看得懂发生了什么，对话也接得上
 func squeeze(_ t: String, _ cap: Int) -> String {
     guard t.utf8.count > cap, t.count > cap else { return t }
@@ -131,7 +158,7 @@ extension Model {
         var msgs: [[String: Any]] = [["role": "system", "content": rules + "\n\n现在是 \(stamp(.now))。\n\n" + screen(r, id) + (memo.isEmpty ? "" : "\n\n【更早的对话摘要】\n" + memo)]]
         let said = fresh(id), newest = said.lastIndex { $0.mine }
         // 很长的话（粘贴的日志之类）发给 AI 时留头留尾：最新这句留得多，要正经分析；更早的少留，AI 记得有这回事就够了
-        msgs += said.enumerated().map { i, x in ["role": x.mine ? "user" : "assistant", "content": (x.mine ? x.time.map { "[\(stamp($0))] " } ?? "" : "") + squeeze(x.raw, i == newest ? 30_000 : x.mine ? 3_000 : 6_000) + (x.before != nil ? "\n（用户已采用这个改动）" : "")] }
+        msgs += said.enumerated().map { i, x in ["role": x.mine ? "user" : "assistant", "content": (x.mine ? x.time.map { "[\(stamp($0))] " } ?? "" : "") + squeeze(slim(x.raw), i == newest ? 100_000 : x.mine ? 3_000 : 6_000) + (x.before != nil ? "\n（用户已采用这个改动）" : "")] }
         // 篇幅要求贴在最新一句问话后面，模型对最近的话最听；只发给 AI，界面和记录里看不到
         if let k = msgs.lastIndex(where: { $0["role"] as? String == "user" }), let c = msgs[k]["content"] as? String {
             msgs[k]["content"] = c + "\n\n（回答要求：正文 150 字以内，先说结论；不复述卡片和修改里已有的内容，不讲你是怎么做的；拿不准的地方合成一句；没让你写测试就不写测试代码。我说“详细”时不受这个限制。）"
@@ -189,6 +216,7 @@ extension Model {
     // MARK: 压缩较早的对话
 
     static let keep = 5   // 自动压缩时，最近几轮原样保留；手动 /compact 只留最后一轮
+    static let bigAsk = 24_000   // 一句话超过这么多字节就算特别长
     static var limit: Int { let n = UserDefaults.standard.integer(forKey: "ailimit"); return n > 0 ? n : 16_000 }            // 还没压缩的对话超过这么多字就压缩
     /// 还没被摘要包含的对话
     private func fresh(_ id: UUID) -> [Say] {
@@ -200,14 +228,22 @@ extension Model {
     func compress(_ id: UUID, now manual: Bool = false) {
         guard compressing == nil, thinking != id, let key = aiKey else { return }
         let now = fresh(id), asks = now.indices.filter { now[$0].mine }
-        let keep = manual ? 1 : Self.keep
-        guard manual ? asks.count > keep : asks.count >= keep + 3 && now.reduce(0, { $0 + $1.raw.count }) > Self.limit else {   // 自动的攒够几轮再压，不要每句都压
-            if manual { note(id, "内容较少，无需压缩") }; return
+        // 有一句特别长的（比如整段粘贴的日志）：答完马上压，连它这一轮一起并进摘要，不等下一句；平常攒够轮数才压，留最近 5 轮
+        let bigAt = manual ? nil : now.lastIndex { $0.raw.utf8.count > Self.bigAsk }, bigNow = bigAt != nil
+        let cut: Int
+        if manual {
+            guard asks.count > 1 else { note(id, "内容较少，无需压缩"); return }
+            cut = asks[asks.count - 1]
+        } else if let bigAt {
+            cut = asks.first { $0 > bigAt } ?? now.count
+        } else {
+            guard asks.count >= Self.keep + 3, now.reduce(0, { $0 + $1.raw.count }) > Self.limit else { return }   // 攒够几轮再压，不要每句都压
+            cut = asks[asks.count - Self.keep]
         }
-        let old = now[..<asks[asks.count - keep]], tip = manual ? note(id, "正在压缩") : nil
+        let old = now[..<cut], tip = manual ? note(id, "正在压缩") : nil
         guard let end = old.last?.id else { return }
         let before = memos[id]?.text ?? ""
-        let text = (before.isEmpty ? "" : "之前的摘要：\n\(before)\n\n") + "新的对话：\n" + old.map { ($0.mine ? "\($0.time.map { "[\(stamp($0))] " } ?? "")用户：" : "助手：") + squeeze($0.raw, 3_000) + ($0.before != nil ? "（用户已采用这个改动）" : "") }.joined(separator: "\n\n")
+        let text = (before.isEmpty ? "" : "之前的摘要：\n\(before)\n\n") + "新的对话：\n" + old.map { ($0.mine ? "\($0.time.map { "[\(stamp($0))] " } ?? "")用户：" : "助手：") + squeeze(slim($0.raw), 6_000) + ($0.before != nil ? "（用户已采用这个改动）" : "") }.joined(separator: "\n\n")
         compressing = id
         Task {
             defer { compressing = nil }
@@ -218,9 +254,15 @@ extension Model {
             out = out.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !out.isEmpty, chats[id]?.contains(where: { $0.id == end }) == true else { if let tip { note(id, "压缩失败，请重试", tip) }; return }
             memos[id] = Memo(text: out, upto: end)
-            // 完整的话已经按天存在聊天记录里，AI 也能用 search_chats 查；聊天框里不用再留着，越留越卡
-            let gone = Set(old.map(\.id)), mark = "较早的 "
-            chats[id]?.removeAll { gone.contains($0.id) || $0.id == tip || $0.note?.hasPrefix(mark) == true }
+            // 完整的话已经按天存在聊天记录里，AI 也能用 search_chats 查；聊天框里不用再留着，越留越卡。
+            // 因为太长而压的那次，刚答完的这一轮先留在屏幕上（AI 那边已经当摘要用了），下次再压时一起拿掉
+            let mark = "较早的 ", lastAsk = old.lastIndex { $0.mine }
+            let stop = (bigNow && lastAsk != nil) ? old[lastAsk!].id : end
+            if var list = chats[id], let at = list.firstIndex(where: { $0.id == stop }) {
+                list.removeSubrange(0..<(stop == end ? at + 1 : at))
+                list.removeAll { $0.id == tip || $0.note?.hasPrefix(mark) == true }
+                chats[id] = list
+            }
             chats[id]?.insert(Say(note: mark + "\(old.count { $0.mine }) 轮对话已压缩，要点已保留；完整内容在聊天记录里"), at: 0)
         }
     }
