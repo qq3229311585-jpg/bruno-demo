@@ -502,7 +502,7 @@ private struct TalkView: View {
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
                     if open { Blob(text: t).frame(height: 260).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) }
-                }.frame(width: 300)
+                }.frame(maxWidth: 300)
             } else if info.long {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(open ? t : info.head).textSelection(.enabled).lineLimit(open ? nil : 6)
