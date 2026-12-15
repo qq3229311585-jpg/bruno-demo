@@ -649,6 +649,7 @@ struct RequestPane: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 18) {
                 LensTabs(items: ["参数", "请求体", "请求头", "认证", "说明"], counts: ["参数": r.params.count, "请求头": r.headers.count], sel: $tab)
+                    .onChange(of: m.jump) { if let j = m.jump { if ["参数", "请求体", "请求头", "认证", "说明"].contains(j) { withAnimation(.snappy) { tab = j } }; m.jump = nil } }
                 Spacer(minLength: 0)
             }.padding(.leading, -8).frame(height: 34).padding(.top, 10).padding(.bottom, 8)
             switch tab {

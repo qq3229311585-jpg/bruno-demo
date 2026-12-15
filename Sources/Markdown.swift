@@ -119,6 +119,7 @@ struct Block: View {
     var body: some View {
         switch p.kind {
         case "table": MDTable(text: p.text).transition(.opacity)
+        case "card": CardView(text: p.text, tag: tag, fresh: t != nil, limit: t.map { $0.shown })
         case "rule": Rectangle().fill(C.sub.opacity(0.25)).frame(height: 1).padding(.vertical, 4)
         case "h":
             let n = Int(p.lang) ?? 3, size: CGFloat = n == 1 ? 17 : n == 2 ? 15 : 13.5

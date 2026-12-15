@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AI 卡片小样：拼积木</title>
+<style>
+  :root { --mono: "JetBrains Mono", ui-monospace, Menlo, monospace; }
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 13px/1.55 -apple-system, "PingFang SC", sans-serif; background: #8b8f97; padding: 40px; display: flex; gap: 40px; justify-content: center; align-items: flex-start; flex-wrap: wrap; }
+  .dark  { --panel:#2a2d34; --card:#1d1f24; --line:rgba(255,255,255,.08); --fg:#e4e6ea; --sub:#a3a9b3; --faint:rgba(255,255,255,.07);
+           --ok:#84cdbf; --warn:#e6c777; --bad:#f0a38f; --info:#86b4f5; --brand:#f2a33c; --btn:#e8eaee; --btnText:#1a1c20; --bubble:rgba(255,255,255,.1); }
+  .light { --panel:#f8f9fb; --card:#ffffff; --line:rgba(0,0,0,.07); --fg:#23262c; --sub:#565c66; --faint:rgba(0,0,0,.05);
+           --ok:#14716a; --warn:#855d00; --bad:#b0432a; --info:#2f66b8; --brand:#b9650a; --btn:#23262c; --btnText:#ffffff; --bubble:rgba(0,0,0,.07); }
+  .panel { width: 380px; background: var(--panel); color: var(--fg); border-radius: 26px; padding: 18px 18px 22px; box-shadow: 0 20px 50px rgba(0,0,0,.25); }
+  .head { display: flex; gap: 8px; align-items: baseline; font-weight: 600; margin-bottom: 18px; }
+  .head b { color: #7fa6e8; font-size: 12px; }
+  .ask { margin: 22px 0 12px auto; width: fit-content; background: var(--bubble); padding: 7px 13px; border-radius: 16px; }
+  .head + .ask { margin-top: 0; }
+  .say { margin: 12px 0 0; line-height: 1.6; }
+  code { font-family: var(--mono); font-size: 11.5px; }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .ok { --tone: var(--ok); } .warn { --tone: var(--warn); } .bad { --tone: var(--bad); } .info { --tone: var(--info); }
+
+  /* 零件 */
+  .caption { display: flex; justify-content: space-between; align-items: baseline; font-size: 11px; color: var(--sub); }
+  .caption i { display:inline-block; width:6px; height:6px; border-radius:50%; margin-right:6px; position:relative; top:-1px; background: var(--tone, var(--sub)); }
+  .caption code { font-size: 10.5px; }
+  .big { display: flex; align-items: baseline; gap: 8px; }
+  .big b { font: 600 40px/1 ui-rounded, -apple-system, sans-serif; letter-spacing: -1px; font-variant-numeric: tabular-nums; color: var(--tone, var(--fg)); }
+  .big span { font-size: 12.5px; color: var(--sub); }
+  .title b { display: block; font-size: 15px; font-weight: 600; }
+  .title span { display: block; font-size: 12.5px; color: var(--sub); margin-top: 2px; }
+  .stats { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
+  .stats span { display: block; font-size: 11px; color: var(--sub); }
+  .stats b { display: block; font-size: 17px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .stats small { font-size: 11px; color: var(--sub); font-weight: 400; margin-left: 2px; }
+  .divider { height: 1px; background: var(--line); margin: 2px 0; }
+  .check { list-style: none; padding: 0; }
+  .check li { display: flex; gap: 12px; padding: 9px 0; cursor: pointer; border-top: 1px solid var(--line); }
+  .check li:first-child { border-top: 0; padding-top: 2px; }
+  .check li::before { content: ""; flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; border: 1.5px solid var(--sub); opacity: .55; transition: all .2s; }
+  .check li.done::before { opacity: 1; border-color: var(--ok); background: var(--ok) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cpath d='M5 9.5l2.6 2.5L13 6.5' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/18px no-repeat; }
+  .check li.done b { color: var(--sub); text-decoration: line-through; text-decoration-color: var(--line); }
+  .check b { display: block; font-weight: 500; } .check span { display: block; font-size: 12px; color: var(--sub); margin-top: 1px; }
+  .count { font-variant-numeric: tabular-nums; }
+  .table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  .table th { text-align: left; font-weight: 500; font-size: 11px; color: var(--sub); padding: 0 8px 6px 0; }
+  .table td { padding: 7px 8px 7px 0; border-top: 1px solid var(--line); vertical-align: top; }
+  .table td:last-child, .table th:last-child { padding-right: 0; }
+  .pill { font-size: 10.5px; padding: 1px 7px; border-radius: 8px; background: var(--faint); color: var(--sub); white-space: nowrap; }
+  .pill.on { color: var(--tone); background: color-mix(in srgb, var(--tone) 14%, transparent); }
+  .bars { display: flex; flex-direction: column; gap: 9px; }
+  .bar .top { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+  .bar .top span:last-child { color: var(--sub); font-variant-numeric: tabular-nums; }
+  .bar .track { height: 4px; border-radius: 2px; background: var(--faint); overflow: hidden; }
+  .bar .track i { display: block; height: 100%; border-radius: 2px; background: var(--tone, var(--sub)); }
+  .actions { display: flex; gap: 8px; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .btn { font: 500 12.5px -apple-system, "PingFang SC"; height: 30px; padding: 0 14px; border-radius: 15px; border: 0; background: var(--faint); color: var(--fg); cursor: pointer; }
+  .btn.primary { background: var(--btn); color: var(--btnText); font-weight: 600; margin-left: auto; }
+</style>
+</head>
+<body>
+<script>
+// AI 写的就是下面这种 JSON：一张卡 = 一串零件，按顺序往下排；按钮区不管写在哪，都放到最底下
+const chat = [
+  { ask: "这次返回是怎么回事", card: { blocks: [
+      { caption: "请求结果", tone: "ok", right: "GET /emps" },
+      { big: "200", note: "OK", tone: "ok" },
+      { title: "查到 3 条记录，接口正常", text: "条件是姓孙、女、2015 到 2016 年入职" },
+      { divider: true },
+      { stats: [["耗时", "13", "ms"], ["大小", "303", "B"], ["条数", "3"]] } ] },
+    say: "三条都是女员工。想看男员工，把 <code>gender</code> 改成 1 再发一次。" },
+
+  { ask: "换成员工列表又报错了，怎么弄", card: { blocks: [
+      { caption: "操作步骤", count: true },
+      { check: [["登录拿 token", "发一次登录请求，返回里的 data 就是 token"], ["填进请求头", "名字写 token，值粘贴刚才那串"], ["重新发送", "应该就是 200 了"]] },
+      { actions: [{ label: "打开请求头", do: "tab:请求头" }, { label: "发送", do: "send", primary: true }] } ] } },
+
+  { ask: "新增员工要填哪些字段", card: { blocks: [
+      { caption: "请求体字段", right: "POST /emps" },
+      { table: { head: ["字段", "类型", ""], rows: [["username", "字符串", "必填"], ["name", "字符串", "必填"], ["gender", "1 男 / 2 女", "必填"], ["job", "数字", "选填"], ["entryDate", "日期", "选填"]] }, tone: "warn" },
+      { actions: [{ label: "打开请求体", do: "tab:请求体" }] } ] },
+    say: "现在的请求体缺 <code>username</code>，其他都齐了。" },
+
+  { ask: "跟上次比怎么变慢了", card: { blocks: [
+      { caption: "耗时对比", tone: "warn" },
+      { big: "1.28", note: "秒，上次 0.31 秒", tone: "warn" },
+      { bars: [["等待后端", 1.12, "1.12 s", "warn"], ["建立连接", 0.11, "0.11 s"], ["下载内容", 0.05, "0.05 s"]], max: 1.28 },
+      { title: "慢在后端", text: "连接和下载都正常，后端处理多花了 0.9 秒" } ] } },
+
+  { ask: "分页查询这两次有什么不同", card: { blocks: [
+      { caption: "两次返回对比", tone: "info" },
+      { stats: [["第一次", "10", "条"], ["第二次", "3", "条"], ["相差", "7", "条"]] },
+      { divider: true },
+      { title: "只改了 page", text: "page 从 1 改成 2，第二页只剩 3 条" } ] } },
+];
+
+const esc = s => String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+const part = (b, card) => {
+  const t = b.tone || "";
+  if (b.caption) return `<div class="caption ${t}"><span>${b.tone ? "<i></i>" : ""}${esc(b.caption)}</span>${b.count ? `<span class="count"></span>` : b.right ? `<code>${esc(b.right)}</code>` : ""}</div>`;
+  if (b.big) return `<div class="big ${t}"><b>${esc(b.big)}</b><span>${esc(b.note || "")}</span></div>`;
+  if (b.title) return `<div class="title"><b>${esc(b.title)}</b>${b.text ? `<span>${esc(b.text)}</span>` : ""}</div>`;
+  if (b.stats) return `<div class="stats">${b.stats.map(([l, v, u]) => `<div><span>${esc(l)}</span><b>${esc(v)}${u ? `<small>${esc(u)}</small>` : ""}</b></div>`).join("")}</div>`;
+  if (b.divider) return `<div class="divider"></div>`;
+  if (b.check) return `<ol class="check">${b.check.map(([h, s]) => `<li><div><b>${esc(h)}</b>${s ? `<span>${esc(s)}</span>` : ""}</div></li>`).join("")}</ol>`;
+  if (b.table) return `<table class="table ${t}"><tr>${b.table.head.map(h => `<th>${esc(h)}</th>`).join("")}</tr>${b.table.rows.map(r => `<tr>${r.map((c, i) => `<td>${i === r.length - 1 && /^(必填|选填)$/.test(c) ? `<span class="pill ${c === "必填" ? "on" : ""}">${c}</span>` : i === 0 ? `<code>${esc(c)}</code>` : esc(c)}</td>`).join("")}</tr>`).join("")}</table>`;
+  if (b.bars) return `<div class="bars">${b.bars.map(([l, v, s, tone]) => `<div class="bar ${tone || ""}"><div class="top"><span>${esc(l)}</span><span>${esc(s)}</span></div><div class="track"><i style="width:${Math.max(v / b.max * 100, 3)}%"></i></div></div>`).join("")}</div>`;
+  return "";
+};
+const card = c => {
+  const acts = c.blocks.find(b => b.actions), rest = c.blocks.filter(b => !b.actions);
+  return `<div class="card">${rest.map(part).join("")}${acts ? `<div class="actions">${acts.actions.map(a => `<button class="btn ${a.primary ? "primary" : ""}">${esc(a.label)}</button>`).join("")}</div>` : ""}</div>`;
+};
+const panel = mode => `<div class="panel ${mode}"><div class="head"><b>GET</b>搜索查询</div>${chat.map(m => `<div class="ask">${esc(m.ask)}</div>${card(m.card)}${m.say ? `<div class="say">${m.say}</div>` : ""}`).join("")}</div>`;
+document.body.innerHTML = panel("dark") + panel("light");
+
+// 清单打勾，右上角跟着数
+document.querySelectorAll(".card").forEach(cd => {
+  const lis = [...cd.querySelectorAll(".check li")], n = cd.querySelector(".count");
+  const upd = () => n && (n.textContent = `${lis.filter(x => x.classList.contains("done")).length} / ${lis.length}`);
+  lis.forEach(li => li.onclick = () => { li.classList.toggle("done"); upd(); }); upd();
+});
+</script>
+</body>
+</html>

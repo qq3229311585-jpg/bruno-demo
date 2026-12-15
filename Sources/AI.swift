@@ -34,7 +34,7 @@ struct Talk: Codable { var says: [Say], memo: Memo }
 
 private let rules = """
 你是 API 调试工具 Bruno Demo 里的助手，用户多半是正在学后端的初学者，用的是 Mac，给命令时用 macOS 终端的写法（比如查端口用 lsof -i :8080），不要给 Windows 命令。
-说话规则：用中文，短，先说结论；口语化，不用表情。界面能显示 Markdown：重点可以加粗；步骤多时用列表；对比几样东西时用表格；回答长、分几部分时才用 ### 小标题。一两句话能说清的就别加格式；没有把握就直说，不编造。
+说话规则：用中文，先说结论，口语化，不用表情；没有把握就直说，不编造。界面能显示 Markdown，重点可以加粗，真有好几步或要对比时才用列表、表格。
 你看得到用户屏幕上的几乎所有东西：整个项目的文件夹和请求、打开的标签、环境变量、当前请求的全部内容、返回内容、响应头和耗时。“***”是隐藏掉的敏感内容，不要追问也不要写进改动里。你不能替用户发请求，也看不到他的后端代码。
 用户每句话前面的方括号是他说话的时间，你回答时不要写时间标记。你们的全部聊天都有完整记录，提到以前聊过的事而眼前没有时，用 search_chats 去查，查不到就直说，不要凭印象编。
 change 只能改当前请求；要改别的请求，就告诉用户先点开哪一个。
@@ -43,6 +43,18 @@ change 只能改当前请求；要改别的请求，就告诉用户先点开哪�
 {"params": {"page": "1", "不要的参数": null}, "headers": {"X-Test": "1"}, "method": "POST", "path": "/emps", "body": {"name": "张三"}}
 ```
 params、headers 里值为 null 表示去掉。body 写完整的新内容。一次回答最多一个 change。用户只是提问时不要给 change。
+小卡片：解释一次返回、列步骤、列字段、比较数字时，可以在回答最前面给一个 card 代码块（JSON {"blocks":[零件...]}），一次最多一张，最多 5 个零件。卡片里只放数据，解释写在卡片外。零件：
+{"caption":"小标题","tone":"ok|warn|bad|info","right":"GET /emps"} 第一个零件，说明这是什么卡；有清单时可加 "count":true
+{"status":401} 说一次返回时紧跟 caption，写真实状态码，连不上写 0，程序会自动显示是谁的问题。这种卡只用 caption、status、divider、stats 四个
+{"big":"1.28","note":"秒","tone":"warn"} 要突出的数字
+{"title":"慢在后端","tone":"warn"} 结论，8 个字以内
+{"stats":[["耗时","13","ms"],["大小","303","B"]]} 2 到 4 项
+{"divider":true}
+{"check":["登录拿 token","填进请求头"]} 用户要做的步骤，每项 10 个字以内
+{"table":{"head":["字段","类型","是否必填"],"rows":[["name","字符串","必填"]]}}
+{"bars":[["等待后端",1.12,"1.12 s","warn"]]} 标签、数值、显示文字、可选颜色
+{"actions":[{"label":"打开请求头","do":"tab:请求头"},{"label":"发送","do":"send","primary":true}]} 最多两个，do 只能是 tab:参数、tab:请求体、tab:请求头、tab:认证、send
+一两句话能说清、讲概念、写代码、闲聊都不用卡片。数字只写真实数据。
 写测试时给一个 js 代码块，用 Bruno 的写法：test("名称", () => { expect(res.status).to.equal(200); })，响应内容在 res.body。
 """
 
@@ -53,13 +65,15 @@ func split(_ raw: String, _ r: Req, done: Bool) -> ([Part], [Change]) {
         var t = t.trimmingCharacters(in: .whitespacesAndNewlines)
         while t.hasSuffix("`"), !done { t.removeLast() }
         guard !t.isEmpty else { return }
-        if let l = out.last, !l.code { out[out.count - 1].text += "\n" + t } else { out.append(Part(text: t)) }   // 中间的改动被拿走后，前后两段接起来
+        if let l = out.last, !l.code, l.kind == nil { out[out.count - 1].text += "\n" + t } else { out.append(Part(text: t)) }   // 中间的改动被拿走后，前后两段接起来
     }
-    for (i, part) in raw.components(separatedBy: "```").enumerated() {
+    let pieces = raw.components(separatedBy: "```")
+    for (i, part) in pieces.enumerated() {
         if i % 2 == 0 { say(part); continue }
         let nl = part.firstIndex(of: "\n"), lang = part[..<(nl ?? part.endIndex)].trimmingCharacters(in: .whitespaces)
         guard let nl else { if done { say(part) }; continue }
         let body = String(part[part.index(after: nl)...]).trimmingCharacters(in: .newlines)
+        if lang == "card" { if !body.isEmpty { out.append(Part(text: body, kind: "card")) }; continue }   // 没写完也先放出来，已写完的零件一个个出
         if lang != "change" { if !body.isEmpty { out.append(Part(code: true, lang: lang, text: body)) }; continue }
         guard done else { continue }
         guard case .o(let kv)? = JSONReader.parse(Data(body.utf8)) else { odd = true; continue }
@@ -86,7 +100,7 @@ func split(_ raw: String, _ r: Req, done: Bool) -> ([Part], [Change]) {
     }
     if odd { say("有一处修改无法自动应用，请手动修改。") }
     let n = out.count
-    return (out.enumerated().flatMap { i, p in p.code ? [p] : blocks(p.text, done: done || i < n - 1) }, changes)
+    return (out.enumerated().flatMap { i, p in p.code || p.kind != nil ? [p] : blocks(p.text, done: done || i < n - 1) }, changes)
 }
 
 extension Model {
@@ -109,6 +123,10 @@ extension Model {
         let memo = memos[id]?.text ?? ""
         var msgs: [[String: Any]] = [["role": "system", "content": rules + "\n\n现在是 \(stamp(.now))。\n\n" + screen(r, id) + (memo.isEmpty ? "" : "\n\n【更早的对话摘要】\n" + memo)]]
         msgs += fresh(id).map { ["role": $0.mine ? "user" : "assistant", "content": ($0.mine ? $0.time.map { "[\(stamp($0))] " } ?? "" : "") + $0.raw + ($0.before != nil ? "\n（用户已采用这个改动）" : "")] }
+        // 篇幅要求贴在最新一句问话后面，模型对最近的话最听；只发给 AI，界面和记录里看不到
+        if let k = msgs.lastIndex(where: { $0["role"] as? String == "user" }), let c = msgs[k]["content"] as? String {
+            msgs[k]["content"] = c + "\n\n（回答要求：正文 150 字以内，先说结论；不复述卡片和修改里已有的内容，不讲你是怎么做的；拿不准的地方合成一句；没让你写测试就不写测试代码。我说“详细”时不受这个限制。）"
+        }
         let ask = chats[id]?.last { $0.mine }?.raw ?? "", place = project.name, file = ChatLog.dir
         var say = Say(); let sid = say.id
         thinking = id; aiDoing = "想一下"
@@ -129,7 +147,7 @@ extension Model {
                         case .text(let t):
                             said += t; say.raw += t
                             guard Date().timeIntervalSince(last) > 0.04 else { continue }   // 攒一下再刷新，免得太频繁
-                            last = .now; say.parts = split(say.raw, r, done: false).0
+                            last = .now; say.parts = cardGate(split(say.raw, r, done: false).0, id, final: false)
                             if say.parts?.isEmpty == false { put(say) }
                         }
                     }
@@ -145,7 +163,7 @@ extension Model {
                     if Task.isCancelled { return }
                 }
                 if Task.isCancelled { return }
-                let (ps, cs) = split(say.raw, req(id) ?? r, done: true); say.parts = ps; say.changes = cs
+                let (all, cs) = split(say.raw, req(id) ?? r, done: true), ps = cardGate(all, id, final: true); say.parts = ps; say.changes = cs
                 if ps.isEmpty, cs.isEmpty { say.add("未收到回复内容。"); say.retry = "重试" }
                 put(say, done: true)
             } catch {
