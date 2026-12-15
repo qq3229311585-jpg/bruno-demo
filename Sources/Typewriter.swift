@@ -29,7 +29,8 @@ import SwiftUI
             try? await Task.sleep(for: .milliseconds(16))
             let now = Date(); carry += Self.speed * min(now.timeIntervalSince(last), 1); last = now
             let n = Int(carry); carry -= Double(n)
-            if shown < text.count {
+            if shown < text.count, ["table", "rule"].contains(parts[at].kind ?? "") { births = [now]; shown = text.count }   // 表格整张出来
+            else if shown < text.count {
                 let a = min(n, text.count - shown)
                 if a > 0 { births = Array((births + Array(repeating: now, count: a)).suffix(24)); shown += a }
             } else if !lastPart {   // 这一段的最后几个字落稳了，再开始下一段
@@ -38,27 +39,6 @@ import SwiftUI
             } else { carry = 0 }
         }
     }
-}
-
-/// 只认加粗和行内代码。边出字边生效，不会先露出星号再消失
-func styled(_ chars: ArraySlice<Character>) -> AttributedString {
-    var out = AttributedString(), bold = false, code = false, i = chars.startIndex, piece = ""
-    func flush() {
-        guard !piece.isEmpty else { return }
-        var a = AttributedString(piece); piece = ""
-        if bold { a.font = .system(size: 13, weight: .semibold) }
-        if code { a.font = F.code(12); a.foregroundColor = C.str }
-        out += a
-    }
-    while i < chars.endIndex {
-        if chars[i] == "`" { flush(); code.toggle() }
-        else if chars[i] == "*", !code {
-            if i + 1 < chars.endIndex, chars[i + 1] == "*" { flush(); bold.toggle(); i += 1 }
-            else if i + 1 < chars.endIndex { piece.append("*") }
-        } else { piece.append(chars[i]) }
-        i += 1
-    }
-    flush(); return out
 }
 
 private struct Later: TextAttribute {}   // 已经收到、还没轮到显示的字：占好位置但不画
@@ -105,13 +85,14 @@ private struct PacedHeight: ViewModifier {
 /// 正在出字的一段话。换行位置一开始就排好，不会出到一半又跳到下一行
 struct TypingText: View {
     @ObservedObject var t: Typist
+    var size: CGFloat = 13, weight: Font.Weight = .regular
     @State private var seenH: CGFloat = 0
     @State private var fullH: CGFloat = 0
     @State private var lineAt = 0     // 当前这一行从第几个字开始
     @State private var wide: CGFloat = 300
     @Environment(\.accessibilityReduceMotion) private var still
     var body: some View {
-        let all = styled(t.text[...]), seen = styled(t.text[0..<t.shown]).characters.count
+        let (all, map) = styledMap(t.text[...], size: size, weight: weight), seen = map[min(t.shown, map.count - 1)]
         let cut = all.characters.index(all.startIndex, offsetBy: min(seen, all.characters.count))
         let text = Text("\(Text(AttributedString(all[..<cut])))\(Text(AttributedString(all[cut...])).customAttribute(Later()))")   // 多显示一个字才重排一次
         let used = t.text[min(lineAt, t.shown)..<t.shown].reduce(0.0) { $0 + (($1.unicodeScalars.first?.value ?? 0) > 0x2E80 ? 13 : 7.3) }
@@ -125,7 +106,8 @@ struct TypingText: View {
             Text(AttributedString(all[..<cut])).lineSpacing(4).fixedSize(horizontal: false, vertical: true).hidden()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if $0 != seenH { seenH = $0; lineAt = max(t.shown - 1, 0) } }
         }
-        .modifier(PacedHeight(seen: seenH, full: fullH, part: min(used / wide, 1), line: 20))
+        .modifier(PacedHeight(seen: seenH, full: fullH, part: min(used / wide, 1), line: size + 7))
+        .font(.system(size: size, weight: weight))
     }
 }
 

@@ -21,20 +21,20 @@ struct Say: Identifiable, Codable {
     var retry: String?            // 出错了，点一下重问
     enum CodingKeys: CodingKey { case id, mine, time, raw, text, code, parts, note, changes, retry }   // before 里有认证内容，不存盘
     var shown: [Part] {
-        if let parts { return parts }
+        if let parts { return parts.flatMap { $0.code || $0.kind != nil ? [$0] : blocks($0.text, done: true) } }   // 旧对话也按格式显示
         if raw.contains("```"), retry == nil { return split(raw, Req(), done: true).0 }   // 旧对话也按原来的顺序重排
-        return (text.isEmpty ? [] : [Part(text: text)]) + (code.map { [Part(code: true, text: $0)] } ?? [])
+        return (text.isEmpty ? [] : blocks(text, done: true)) + (code.map { [Part(code: true, text: $0)] } ?? [])
     }
     mutating func add(_ t: String) { parts = (parts ?? []) + [Part(text: t)] }
 }
-struct Part: Codable, Equatable { var code = false, lang = "", text = "" }
+struct Part: Codable, Equatable { var code = false, lang = "", text = "", kind: String? = nil }   // kind：h 标题、li 列表项、quote 引用、table 表格、rule 分隔线
 /// 较早的对话压缩成的一段摘要。屏幕上的对话不受影响，只是发给 AI 时用摘要代替
 struct Memo: Codable { var text = "", upto: UUID? }   // upto：摘要包含到哪一句
 struct Talk: Codable { var says: [Say], memo: Memo }
 
 private let rules = """
 你是 API 调试工具 Bruno Demo 里的助手，用户多半是正在学后端的初学者，用的是 Mac，给命令时用 macOS 终端的写法（比如查端口用 lsof -i :8080），不要给 Windows 命令。
-说话规则：用中文，短，先说结论；口语化，不用 Markdown 标题、加粗、列表符号和表情；没有把握就直说，不编造。
+说话规则：用中文，短，先说结论；口语化，不用表情。界面能显示 Markdown：重点可以加粗；步骤多时用列表；对比几样东西时用表格；回答长、分几部分时才用 ### 小标题。一两句话能说清的就别加格式；没有把握就直说，不编造。
 你看得到用户屏幕上的几乎所有东西：整个项目的文件夹和请求、打开的标签、环境变量、当前请求的全部内容、返回内容、响应头和耗时。“***”是隐藏掉的敏感内容，不要追问也不要写进改动里。你不能替用户发请求，也看不到他的后端代码。
 用户每句话前面的方括号是他说话的时间，你回答时不要写时间标记。你们的全部聊天都有完整记录，提到以前聊过的事而眼前没有时，用 search_chats 去查，查不到就直说，不要凭印象编。
 change 只能改当前请求；要改别的请求，就告诉用户先点开哪一个。
@@ -85,7 +85,8 @@ func split(_ raw: String, _ r: Req, done: Bool) -> ([Part], [Change]) {
         }
     }
     if odd { say("有一处修改无法自动应用，请手动修改。") }
-    return (out, changes)
+    let n = out.count
+    return (out.enumerated().flatMap { i, p in p.code ? [p] : blocks(p.text, done: done || i < n - 1) }, changes)
 }
 
 extension Model {
@@ -530,7 +531,10 @@ private struct Answer: View {
     }
     /// 字全出完以后的样子：能选中、能复制，要改的地方也这时才出现
     @ViewBuilder private var finished: some View {
-            ForEach(Array(s.shown.enumerated()), id: \.offset) { i, p in PartView(p: p, tag: "\(s.id) \(i)") }
+            let ps = s.shown
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(ps.enumerated()), id: \.offset) { i, p in Block(p: p, tag: "\(s.id) \(i)").padding(.top, i == 0 ? 0 : gap(ps[i - 1], p)) }
+            }
             if let q = s.retry { GlassButton(q) { m.retryAI(s.id, id) } }
             if !s.changes.isEmpty {
                 let done = s.before != nil
@@ -557,14 +561,6 @@ private struct Answer: View {
     }
 }
 
-/// 已经说完的一段：文字，或者代码
-private struct PartView: View {
-    let p: Part, tag: String
-    var body: some View {
-        if p.code { CodeBox(lang: p.lang, text: p.text, tag: tag) { Text(p.text).font(F.code(12)).lineSpacing(4).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) } }
-        else { Text(styled(Array(p.text)[...])).lineSpacing(4).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
-    }
-}
 /// 代码框：左上角写是什么语言，右上角复制
 struct CodeBox<Code: View>: View {
     @EnvironmentObject var m: Model
@@ -583,10 +579,15 @@ private struct Typing: View {
     @ObservedObject var t: Typist
     let tag: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(t.parts.prefix(t.at + 1).enumerated()), id: \.offset) { i, p in
-                if i < t.at { PartView(p: p, tag: "\(tag) \(i)") }
-                else if t.shown > 0 { if p.code { CodeBox(lang: p.lang, text: p.text, tag: "\(tag) \(i)") { TypingCode(t: t) } } else { TypingText(t: t) } }
+                if i < t.at || t.shown > 0 {
+                    Group {
+                        if i < t.at { Block(p: p, tag: "\(tag) \(i)") }
+                        else if p.code { CodeBox(lang: p.lang, text: p.text, tag: "\(tag) \(i)") { TypingCode(t: t) } }
+                        else { Block(p: p, tag: "\(tag) \(i)", t: t) }
+                    }.padding(.top, i == 0 ? 0 : gap(t.parts[i - 1], p))
+                }
             }
         }.transaction { $0.animation = nil }
     }
