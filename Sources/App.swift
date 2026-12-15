@@ -3,6 +3,15 @@ import SwiftUI
 /// 去掉标题栏文字，用空工具条把红黄绿按钮放到合适的高度
 struct WindowSetup: NSViewRepresentable {
     @Binding var full: Bool
+    /// 窗口必须整个落在屏幕可用范围内：太大就缩小，伸出去的就挪回来
+    @MainActor static func fit(_ w: NSWindow) {
+        guard !w.styleMask.contains(.fullScreen), let v = (w.screen ?? NSScreen.main)?.visibleFrame else { return }
+        var f = w.frame
+        f.size.width = min(f.width, v.width); f.size.height = min(f.height, v.height)
+        f.origin.x = min(max(f.minX, v.minX), v.maxX - f.width)
+        f.origin.y = min(max(f.minY, v.minY), v.maxY - f.height)
+        if f != w.frame { w.setFrame(f, display: true, animate: true) }
+    }
     func makeNSView(context: Context) -> NSView {
         let v = NSView()
         DispatchQueue.main.async {
@@ -20,6 +29,11 @@ struct WindowSetup: NSViewRepresentable {
                 c.addObserver(forName: n, object: w, queue: .main) { _ in MainActor.assumeIsolated { set(on) } }
             }
             for s in [0, 0.5, 1.5] { DispatchQueue.main.asyncAfter(deadline: .now() + s) { if w.styleMask.contains(.fullScreen) { set(false); set(true) } } }
+            // 全屏出来后窗口可能比屏幕大、或有一截伸到屏幕外（右边的 AI 面板就被切掉了）：退出全屏、换屏幕、刚打开时都挪回屏幕里
+            for n in [NSWindow.didExitFullScreenNotification, NSWindow.didChangeScreenNotification] {
+                c.addObserver(forName: n, object: w, queue: .main) { _ in MainActor.assumeIsolated { for d in [0.1, 0.8] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { MainActor.assumeIsolated { Self.fit(w) } } } } }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { MainActor.assumeIsolated { Self.fit(w) } }
         }
         return v
     }
