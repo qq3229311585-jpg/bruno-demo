@@ -57,6 +57,7 @@ private struct Saved: Codable { var projects: [Project], current: UUID, folder: 
     @Published var folder: UUID { didSet { if folder != oldValue { picked = [] } } }
     @Published var tabs: [UUID] = []
     @Published var ticks: [String: Set<Int>] = [:]   // AI 卡片里的清单打了哪几个勾
+    @Published var opened: Set<UUID> = []   // AI 对话里点开了全文的长消息
     @Published var jump: String?   // AI 卡片上点了“打开请求头”之类：请求区换到这一栏
     @Published var active: UUID?
     @Published var peek: UUID?          // 只是点开看看的那个标签，再点别的请求就换掉它

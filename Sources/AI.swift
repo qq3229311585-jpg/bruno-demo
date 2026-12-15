@@ -209,7 +209,10 @@ extension Model {
             out = out.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !out.isEmpty, chats[id]?.contains(where: { $0.id == end }) == true else { if let tip { note(id, "压缩失败，请重试", tip) }; return }
             memos[id] = Memo(text: out, upto: end)
-            if let tip { note(id, "已压缩此前 \(old.count { $0.mine }) 轮对话，要点已保留", tip) }
+            // 完整的话已经按天存在聊天记录里，AI 也能用 search_chats 查；聊天框里不用再留着，越留越卡
+            let gone = Set(old.map(\.id)), mark = "较早的 "
+            chats[id]?.removeAll { gone.contains($0.id) || $0.id == tip || $0.note?.hasPrefix(mark) == true }
+            chats[id]?.insert(Say(note: mark + "\(old.count { $0.mine }) 轮对话已压缩，要点已保留；完整内容在聊天记录里"), at: 0)
         }
     }
     /// 在对话里放一行小字；给了 old 就改那一行
@@ -427,14 +430,73 @@ private struct TalkView: View {
         guard let t = says[i].time else { return false }
         return says[..<i].last { $0.mine && $0.time != nil }?.time.map { t.timeIntervalSince($0) > 600 } ?? true
     }
-    /// 粘贴进来的整段日志可能有几十万字，每次点开都重新排版会卡几秒：界面上只放开头，完整的话还是照常发给 AI
-    private func folded(_ t: String) -> String {
-        guard t.utf8.count > 3000 else { return t }
-        return String(t.prefix(800)) + "\n……共 \(t.count.formatted()) 字，界面上只显示开头"
-    }
+    /// 长消息只露一小段，点“展开”才看全文。几十万字的粘贴更是收成一张小卡片，不点开就不排版，所以不卡
     private func mine(_ s: Say) -> some View {
-        Text(folded(s.text)).textSelection(.enabled).padding(.horizontal, 13).padding(.vertical, 8).background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous)).frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 40)
+        let t = s.text, info = Self.size(s)
+        let bubble = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let open = m.opened.contains(s.id)
+        func toggle() { withAnimation(.snappy(duration: 0.25)) { if open { m.opened.remove(s.id) } else { m.opened.insert(s.id) } } }
+        return Group {
+            if info.huge {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button(action: toggle) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "doc.plaintext").font(.system(size: 14)).foregroundStyle(C.sub)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(info.first).lineLimit(1).font(.system(size: 13, weight: .medium))
+                                Text(info.label).font(.system(size: 11)).foregroundStyle(C.sub)
+                            }
+                            Spacer(minLength: 12)
+                            Text(open ? "收起" : "展开").font(.system(size: 12, weight: .semibold)).foregroundStyle(C.brand)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    if open { Blob(text: t).frame(height: 260).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous)) }
+                }.frame(width: 300)
+            } else if info.long {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(open ? t : info.head).textSelection(.enabled).lineLimit(open ? nil : 6)
+                        .mask { if open { Rectangle() } else { LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) } }
+                    Button(action: toggle) { Text(open ? "收起" : "展开").font(.system(size: 12, weight: .semibold)).foregroundStyle(C.brand) }.buttonStyle(.plain)
+                }
+            } else {
+                Text(t).textSelection(.enabled)
+            }
+        }.padding(.horizontal, 13).padding(.vertical, 8).background(Color.primary.opacity(0.1), in: bubble).frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 40)
     }
+    /// 每句话只量一次大小，免得对话每刷新一帧都把几十万字再数一遍
+    private struct Size { var long = false, huge = false, head = "", first = "", label = "" }
+    private static var sizes: [UUID: Size] = [:]
+    private static func size(_ s: Say) -> Size {
+        if let k = sizes[s.id] { return k }
+        let t = s.text, n = t.utf8.count
+        var k = Size()
+        if n > 360 || t.prefix(400).filter({ $0 == "\n" }).count >= 6 {
+            k.long = true; k.head = String(t.prefix(420))
+            if n > 3000 {
+                k.huge = true
+                let lines = t.split(separator: "\n", omittingEmptySubsequences: false).count, chars = t.count
+                let f = t.split(separator: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map { $0.trimmingCharacters(in: .whitespaces) } ?? "粘贴的内容"
+                k.first = f.count > 28 ? String(f.prefix(28)) + "…" : f
+                k.label = "\(lines.formatted()) 行 · " + (chars >= 10_000 ? String(format: "%.1f 万字", Double(chars) / 10_000) : "\(chars.formatted()) 字")
+            }
+        }
+        sizes[s.id] = k; return k
+    }
+}
+/// 展开后的长文：NSTextView 只排版看得到的那一段，几十万字也不卡
+private struct Blob: NSViewRepresentable {
+    let text: String
+    func makeNSView(context: Context) -> NSScrollView {
+        let sv = NSTextView.scrollableTextView(); sv.drawsBackground = false; sv.hasVerticalScroller = true
+        if let tv = sv.documentView as? NSTextView {
+            tv.isEditable = false; tv.isSelectable = true; tv.drawsBackground = false
+            tv.font = NSFont(name: "JetBrains Mono", size: 11.5) ?? .monospacedSystemFont(ofSize: 11.5, weight: .regular); tv.textColor = .labelColor; tv.textContainerInset = NSSize(width: 4, height: 4)
+            tv.layoutManager?.allowsNonContiguousLayout = true
+            tv.string = text
+        }
+        return sv
+    }
+    func updateNSView(_ sv: NSScrollView, context: Context) {}
 }
 /// 带惯性地追目标，速度连续，不会过头
 @MainActor final class Flow: ObservableObject {
